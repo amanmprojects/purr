@@ -16,6 +16,14 @@ export default defineConfig({
   optimizeDeps: {
     include: ['buffer', 'isomorphic-git', 'isomorphic-git/http/web'],
   },
+  server: {
+    proxy: {
+      '/api/agent': {
+        target: 'http://127.0.0.1:8787',
+        changeOrigin: true,
+      },
+    },
+  },
   build: {
     target: 'esnext',
     commonjsOptions: {

@@ -2,7 +2,7 @@
 
 **A whole dev machine in a browser tab** — inspired by [burrow.page](https://burrow.page).
 
-**just-bash** (same shell stack as Burrow) for real pipes/globs/unix tools, TypeScript via **bun.wasm** (Bun's real Rust transpiler in WebAssembly — same approach as [burrow](https://github.com/dhravya/burrow)), virtual git, CDN packages, Monaco editor, HTML preview, and a coding agent. Everything stays in your browser (IndexedDB). Phones home to nobody — unless you opt in with an xAI API key for Grok.
+**just-bash** (same shell stack as Burrow) for real pipes/globs/unix tools, TypeScript via **bun.wasm** (Bun's real Rust transpiler in WebAssembly — same approach as [burrow](https://github.com/dhravya/burrow)), virtual git, CDN packages, Monaco editor, HTML preview, and the **Pi coding agent** with SuperGrok. The workspace stays in your browser (IndexedDB); the agent backend runs locally and talks to xAI only after SuperGrok OAuth.
 
 ## Quick start
 
@@ -24,7 +24,7 @@ Open the URL Vite prints (usually `http://localhost:5173`).
 | **Packages** | `bun add lodash` — resolved at runtime via [esm.sh](https://esm.sh) |
 | **Preview** | `preview demo/hello.html` or open HTML + preview tab |
 | **Git** | [isomorphic-git](https://isomorphic-git.org): init/status/add/commit/log/diff, branches, merge, cherry-pick, reset, stash, tag, remote, fetch/pull/push/clone (CORS proxy for network) |
-| **Agent** | Offline heuristics out of the box; optional Grok via xAI key |
+| **Agent** | [Pi coding agent](https://pi.dev) + [pi-supergrok](https://pi.dev/packages/pi-supergrok); offline fallback |
 
 ## Terminal cheat sheet
 
@@ -44,18 +44,31 @@ workspace info · workspace reset
 ```
 
 
-## Agent
+## Agent (Pi + SuperGrok)
 
-1. Use the **agent** panel on the right offline (create/explain/edit files).
-2. Click **settings**, paste an [xAI API key](https://console.x.ai), pick a Grok model.
-3. The key stays in `localStorage` and is only sent to `api.x.ai`.
+The agent panel embeds [`@earendil-works/pi-coding-agent`](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) with the [`pi-supergrok`](https://pi.dev/packages/pi-supergrok) package (project config in `.pi/settings.json`).
+
+1. `npm run dev` starts Vite **and** the Pi agent server (`http://127.0.0.1:8787`).
+2. Open **settings** → **Login SuperGrok** (OAuth via xAI), or in a terminal:
+   ```bash
+   npx pi
+   # then inside pi:
+   /login supergrok
+   /model supergrok/grok-4.3
+   ```
+3. Prefer a model with the `supergrok/…` prefix in settings.
+4. Without the Pi server (or without auth), the offline heuristics still create/edit files in the browser VFS.
+
+Pi mirrors the virtual workspace into a temp directory, runs real coding tools (`read` / `edit` / `write` / `bash` / …), then applies file changes back into IndexedDB.
 
 ## Scripts
 
 ```bash
-npm run dev      # development server
-npm run build    # production build
-npm run preview  # preview production build
+npm run dev         # Vite UI + Pi agent backend
+npm run dev:web     # Vite only
+npm run dev:agent   # Pi agent server only (port 8787)
+npm run build       # production build
+npm run preview     # preview production build
 ```
 
 ## Stack

@@ -32,7 +32,11 @@ edit greet.ts
 
 ## Agent
 
-Open the **agent** panel on the right. Ask it to create files, explain code, or refactor. Set an xAI API key in settings for live Grok models — or use the built-in offline agent.
+Open the **agent** panel on the right. It runs the **Pi coding agent** with **SuperGrok** ([pi-supergrok](https://pi.dev/packages/pi-supergrok)).
+
+1. \`npm run dev\` (starts Vite + Pi backend)
+2. Settings → **Login SuperGrok** (or \`npx pi\` → \`/login supergrok\`)
+3. Offline heuristics still work without the server
 `,
 
   'index.ts': `import { greet } from "./greet";

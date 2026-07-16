@@ -1,20 +1,20 @@
 import { useState, useRef, useEffect, type KeyboardEvent } from 'react';
 import { marked } from 'marked';
-import { runAgent, loadAgentSettings } from '../lib/agent';
+import { runAgent, loadAgentSettings, fetchAgentStatus, type AgentStatus } from '../lib/agent';
 import { useWorkspace } from '../store/workspace';
 
 const MODELS = [
   {
-    id: 'offline',
-    name: 'Offline agent',
-    meta: 'Built-in · free · works offline',
+    id: 'pi',
+    name: 'Pi · SuperGrok',
+    meta: 'pi-coding-agent + pi-supergrok OAuth',
     tag: 'default',
   },
   {
-    id: 'grok',
-    name: 'Grok (xAI)',
-    meta: 'Requires API key · streaming · file tools',
-    tag: 'cloud',
+    id: 'offline',
+    name: 'Offline',
+    meta: 'Built-in heuristics · no network',
+    tag: 'local',
   },
 ];
 
@@ -30,14 +30,33 @@ export function AgentPanel() {
   const refreshFiles = useWorkspace((s) => s.refreshFiles);
 
   const [input, setInput] = useState('');
-  const [model, setModel] = useState(() => (loadAgentSettings().apiKey ? 'grok' : 'offline'));
+  const [model, setModel] = useState<'pi' | 'offline'>('pi');
+  const [status, setStatus] = useState<AgentStatus | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' });
   }, [messages, agentBusy]);
 
+  useEffect(() => {
+    let cancelled = false;
+    const poll = async () => {
+      const s = await fetchAgentStatus();
+      if (!cancelled) setStatus(s);
+    };
+    void poll();
+    const id = window.setInterval(poll, 12_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, []);
+
   if (!agentOpen) return null;
+
+  const authOk = !!status?.ok && !!status.supergrokAuth?.configured;
+  const badge =
+    model === 'offline' ? 'offline' : authOk ? 'supergrok' : status?.ok ? 'pi' : 'offline';
 
   const send = async () => {
     const text = input.trim();
@@ -47,10 +66,9 @@ export function AgentPanel() {
     pushAgentMessage({ id: uid(), role: 'assistant', content: '…', ts: Date.now() });
     setAgentBusy(true);
     try {
-      // If user selected grok but no key, offline will still run (runAgent checks key)
       const reply = await runAgent(text, messages, (partial) => {
         updateLastAssistant(partial);
-      });
+      }, model);
       updateLastAssistant(reply);
       refreshFiles();
     } catch (e) {
@@ -73,7 +91,7 @@ export function AgentPanel() {
         <h2>
           <span className={`status-dot ${agentBusy ? 'busy' : ''}`} />
           agent
-          <span className="agent-badge">{model === 'grok' ? 'grok' : 'offline'}</span>
+          <span className="agent-badge">{badge}</span>
         </h2>
         <div style={{ display: 'flex', gap: 4 }}>
           <button type="button" className="btn-icon" title="Settings" onClick={() => setSettingsOpen(true)}>
@@ -92,8 +110,8 @@ export function AgentPanel() {
             type="button"
             className={`model-card ${model === m.id ? 'selected' : ''}`}
             onClick={() => {
-              setModel(m.id);
-              if (m.id === 'grok' && !loadAgentSettings().apiKey) {
+              setModel(m.id as 'pi' | 'offline');
+              if (m.id === 'pi' && status && !status.supergrokAuth?.configured) {
                 setSettingsOpen(true);
               }
             }}
@@ -107,10 +125,49 @@ export function AgentPanel() {
         ))}
       </div>
 
+      {model === 'pi' && (
+        <div
+          style={{
+            padding: '6px 12px',
+            fontSize: 11,
+            color: 'var(--muted)',
+            borderBottom: '1px solid var(--border)',
+            lineHeight: 1.4,
+          }}
+        >
+          {!status?.ok && (
+            <span>
+              Pi server offline — run <code>npm run dev</code>. Using fallback when needed.
+            </span>
+          )}
+          {status?.ok && !authOk && (
+            <span>
+              SuperGrok not logged in — open settings to authenticate (
+              <a
+                href="https://pi.dev/packages/pi-supergrok"
+                target="_blank"
+                rel="noreferrer"
+                style={{ color: 'var(--accent)' }}
+              >
+                pi-supergrok
+              </a>
+              ).
+            </span>
+          )}
+          {status?.ok && authOk && (
+            <span>
+              Pi · SuperGrok ready
+              {loadAgentSettings().model ? ` · ${loadAgentSettings().model}` : ''}
+              {status.models?.length ? ` · ${status.models.length} models` : ''}
+            </span>
+          )}
+        </div>
+      )}
+
       <div className="agent-messages" ref={listRef}>
         {messages.map((msg) => (
           <div key={msg.id} className={`msg ${msg.role}`}>
-            {msg.role === 'assistant' && <div className="msg-label">purr</div>}
+            {msg.role === 'assistant' && <div className="msg-label">pi</div>}
             <div
               dangerouslySetInnerHTML={{
                 __html: marked.parse(msg.content, { async: false }) as string,
@@ -123,7 +180,7 @@ export function AgentPanel() {
       <div className="agent-input-row">
         <textarea
           className="agent-input"
-          placeholder="Ask the agent to create or edit files…"
+          placeholder="Ask Pi to create or edit files…"
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={onKey}

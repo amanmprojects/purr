@@ -5,12 +5,15 @@
   "description": "A whole dev machine in a browser tab — inspired by burrow.page",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "concurrently -k -n web,agent -c cyan,magenta \"npm:dev:web\" \"npm:dev:agent\"",
+    "dev:web": "vite",
+    "dev:agent": "node --experimental-strip-types server/agent-server.ts",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview"
   },
   "dependencies": {
+    "@earendil-works/pi-coding-agent": "^0.80.9",
     "@monaco-editor/react": "^4.7.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-web-links": "^0.12.0",
@@ -27,10 +30,11 @@
   },
   "devDependencies": {
     "@types/marked": "^5.0.2",
-    "@types/node": "^24.13.2",
+    "@types/node": "^24.13.3",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.3",
+    "concurrently": "^10.0.3",
     "oxlint": "^1.71.0",
     "typescript": "~6.0.2",
     "vite": "^8.1.1"

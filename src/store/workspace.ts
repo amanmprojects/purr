@@ -71,7 +71,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       id: 'welcome',
       role: 'assistant',
       content:
-        "Hey — I'm the Purr coding agent. Ask me to create files, explain code, or refactor. Offline mode works out of the box; add an xAI key in settings for Grok.",
+        "Hey — I'm **Pi** (SuperGrok via [pi-supergrok](https://pi.dev/packages/pi-supergrok)). Ask me to create files, explain code, or refactor.\n\n1. `npm run dev` starts the Pi agent backend\n2. Settings → **Login SuperGrok** (or `npx pi` → `/login supergrok`)\n3. Offline mode still works without the server",
       ts: Date.now(),
     },
   ],

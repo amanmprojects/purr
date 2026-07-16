@@ -1,5 +1,6 @@
 /**
- * Coding agent — offline tool-using agent + optional xAI (Grok) backend.
+ * Purr agent client — Pi coding agent (SuperGrok) via local backend,
+ * with offline heuristics when the Pi server is unavailable.
  */
 
 import { vfs, WORKSPACE_ROOT } from './vfs';
@@ -12,21 +13,26 @@ export type AgentMessage = {
 };
 
 export type AgentSettings = {
-  apiKey: string;
+  /** Optional preferred model id, e.g. "supergrok/grok-4.3" or "grok-4.3" */
   model: string;
+  /** Agent backend base URL (Vite proxies /api/agent in dev) */
   baseUrl: string;
 };
 
 const DEFAULT_SETTINGS: AgentSettings = {
-  apiKey: '',
-  model: 'grok-4.5',
-  baseUrl: 'https://api.x.ai/v1',
+  model: 'supergrok/grok-4.3',
+  baseUrl: '',
 };
 
 export function loadAgentSettings(): AgentSettings {
   try {
     const raw = localStorage.getItem('purr-agent-settings');
-    if (raw) return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<AgentSettings> & { apiKey?: string };
+      // Drop legacy apiKey field; SuperGrok uses OAuth via pi-supergrok.
+      const { apiKey: _drop, ...rest } = parsed;
+      return { ...DEFAULT_SETTINGS, ...rest };
+    }
   } catch {
     /* ignore */
   }
@@ -39,18 +45,42 @@ export function saveAgentSettings(s: Partial<AgentSettings>) {
   return next;
 }
 
+function agentUrl(path: string): string {
+  const settings = loadAgentSettings();
+  const base = (settings.baseUrl || '').replace(/\/$/, '');
+  return `${base}${path}`;
+}
+
+export type AgentStatus = {
+  ok: boolean;
+  engine?: string;
+  package?: string;
+  supergrokAuth?: { configured: boolean; type?: string; source?: string };
+  models?: Array<{ id: string; provider: string; name: string; reasoning?: boolean }>;
+  diagnostics?: string[];
+  loginHint?: string;
+  error?: string;
+};
+
+export async function fetchAgentStatus(): Promise<AgentStatus> {
+  try {
+    const res = await fetch(agentUrl('/api/agent/status'));
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+    return (await res.json()) as AgentStatus;
+  } catch (e) {
+    return {
+      ok: false,
+      error: e instanceof Error ? e.message : String(e),
+    };
+  }
+}
+
 function toAbs(path: string): string {
   if (path.startsWith('/')) return path;
   return `${WORKSPACE_ROOT}/${path}`;
 }
 
-async function workspaceSummary(): Promise<string> {
-  const tree = await vfs.tree(WORKSPACE_ROOT);
-  const files = await vfs.listFiles(WORKSPACE_ROOT);
-  return `Workspace tree:\n${tree}\n\nFiles: ${files.slice(0, 20).join(', ')}`;
-}
-
-/** Offline agent: pattern-based tools for create/edit/explain without API. */
+/** Offline agent: pattern-based tools for create/edit/explain without Pi. */
 export async function runOfflineAgent(
   prompt: string,
   onChunk?: (text: string) => void,
@@ -93,28 +123,25 @@ export async function runOfflineAgent(
     }
   } else if (/hello|hi\b|hey|who are you/.test(lower)) {
     reply =
-      "I'm the **Purr agent** — a coding assistant that lives entirely in your browser.\n\n" +
-      'I can create files, edit code, explain your workspace, and help you run things in the **just-bash** terminal.\n\n' +
-      'Try:\n- *create a file fib.ts that prints fibonacci numbers*\n- *explain greet.ts*\n- *list files*\n\n' +
-      'For stronger models, add an xAI API key in **settings** (uses Grok via api.x.ai).';
+      "I'm **Pi** (via SuperGrok) when the local agent server is running, or an offline helper otherwise.\n\n" +
+      'Start with `npm run dev` so the Pi backend boots. Then authenticate SuperGrok once:\n' +
+      '- Settings → **Login SuperGrok**, or\n' +
+      '- Terminal: `npx pi` → `/login supergrok` → `/model supergrok/grok-4.3`\n\n' +
+      'Offline I can still create/edit simple files in the browser VFS.';
   } else if (/help|what can you/.test(lower)) {
     reply =
-      'I can:\n' +
-      '1. **Create files** — *create utils.ts with a clamp function*\n' +
-      '2. **Read / explain** — *explain index.ts*\n' +
-      '3. **Edit** — *edit greet.ts and add a shout function*\n' +
-      '4. **Workspace** — *list files*\n\n' +
-      'With an API key I use Grok for full multi-step coding. Without one I run offline heuristics.';
+      '**Pi coding agent** (SuperGrok):\n' +
+      '1. Multi-step coding with real tools (read/edit/write/bash)\n' +
+      '2. Powered by [pi-supergrok](https://pi.dev/packages/pi-supergrok)\n\n' +
+      '**Offline fallback** (no server):\n' +
+      '- create / explain / list files with simple heuristics';
   } else {
     const tree = await vfs.tree(WORKSPACE_ROOT);
     reply =
-      "I'm in **offline mode** (no API key). I understood your request loosely — here's the workspace context:\n\n" +
+      "I'm in **offline mode** (Pi agent server unreachable). Workspace:\n\n" +
       `\`\`\`\n${tree}\n\`\`\`\n\n` +
-      'Be more specific, e.g.:\n' +
-      '- `create app.ts that logs hello`\n' +
-      '- `explain greet.ts`\n' +
-      '- `edit index.ts and add a comment`\n\n' +
-      'Or open **settings** and paste an xAI API key for full Grok agent mode.';
+      'Start the full stack with `npm run dev`, then log in to SuperGrok.\n' +
+      'Or be specific offline: `create app.ts that logs hello`, `explain greet.ts`.';
   }
 
   if (onChunk) {
@@ -247,117 +274,198 @@ function escapeHtml(s: string) {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-/** Live agent via xAI chat completions (OpenAI-compatible). */
-export async function runGrokAgent(
-  messages: AgentMessage[],
-  settings: AgentSettings,
-  onChunk?: (text: string) => void,
-): Promise<string> {
-  const system = `You are Purr Agent, a coding assistant inside a browser-based IDE called Purr (inspired by burrow.page).
-You help the user write, edit, and run code in a virtual filesystem (just-bash InMemoryFs) that never leaves the browser.
-
-${await workspaceSummary()}
-
-When you want to create or modify a file, respond with a fenced block like:
-\`\`\`file:/home/user/path/to/file.ts
-...contents...
-\`\`\`
-
-You can include multiple file blocks. Also explain what you did briefly.
-Keep answers concise. Prefer TypeScript. Workspace root is ${WORKSPACE_ROOT}.`;
-
-  const body = {
-    model: settings.model || 'grok-4.5',
-    stream: true,
-    messages: [
-      { role: 'system', content: system },
-      ...messages
-        .filter((m) => m.role !== 'system')
-        .map((m) => ({ role: m.role, content: m.content })),
-    ],
-  };
-
-  const res = await fetch(`${settings.baseUrl.replace(/\/$/, '')}/chat/completions`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${settings.apiKey}`,
-    },
-    body: JSON.stringify(body),
-  });
-
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`API ${res.status}: ${errText.slice(0, 300)}`);
+async function applyVfsChanges(changed: Record<string, string>, deleted: string[]) {
+  for (const [p, content] of Object.entries(changed || {})) {
+    await vfs.write(toAbs(p), content);
   }
+  for (const p of deleted || []) {
+    try {
+      await vfs.rm(toAbs(p), true);
+    } catch {
+      /* ignore missing */
+    }
+  }
+}
 
+type SseHandler = {
+  onDelta?: (text: string) => void;
+  onTool?: (info: { phase: string; name: string; isError?: boolean }) => void;
+  onStatus?: (info: Record<string, unknown>) => void;
+  onAuthUrl?: (url: string, instructions?: string) => void;
+  onError?: (message: string) => void;
+  onDone?: (payload: Record<string, unknown>) => void;
+  onFiles?: (changed: Record<string, string>, deleted: string[]) => void;
+};
+
+async function consumeSse(res: Response, handlers: SseHandler): Promise<void> {
   const reader = res.body?.getReader();
-  if (!reader) {
-    const json = await res.json();
-    const text = json.choices?.[0]?.message?.content ?? '';
-    await applyFileBlocks(text);
-    return text;
-  }
-
+  if (!reader) throw new Error('No response body');
   const decoder = new TextDecoder();
-  let full = '';
   let buffer = '';
+  let eventName = 'message';
 
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split('\n');
-    buffer = lines.pop() ?? '';
-    for (const line of lines) {
-      const t = line.trim();
-      if (!t.startsWith('data:')) continue;
-      const data = t.slice(5).trim();
-      if (data === '[DONE]') continue;
-      try {
-        const parsed = JSON.parse(data);
-        const delta = parsed.choices?.[0]?.delta?.content ?? '';
-        if (delta) {
-          full += delta;
-          onChunk?.(full);
+    const parts = buffer.split('\n');
+    buffer = parts.pop() ?? '';
+
+    for (const line of parts) {
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        const raw = line.slice(5).trim();
+        if (!raw) continue;
+        let data: Record<string, unknown> = {};
+        try {
+          data = JSON.parse(raw) as Record<string, unknown>;
+        } catch {
+          continue;
         }
-      } catch {
-        /* skip partial */
+        if (eventName === 'delta' && typeof data.text === 'string') {
+          handlers.onDelta?.(data.text);
+        } else if (eventName === 'tool') {
+          handlers.onTool?.(data as { phase: string; name: string; isError?: boolean });
+        } else if (eventName === 'status') {
+          handlers.onStatus?.(data);
+        } else if (eventName === 'auth_url' && typeof data.url === 'string') {
+          handlers.onAuthUrl?.(data.url, typeof data.instructions === 'string' ? data.instructions : undefined);
+        } else if (eventName === 'files') {
+          handlers.onFiles?.(
+            (data.changed as Record<string, string>) || {},
+            (data.deleted as string[]) || [],
+          );
+        } else if (eventName === 'error') {
+          handlers.onError?.(String(data.message || 'Unknown error'));
+        } else if (eventName === 'done') {
+          handlers.onDone?.(data);
+        } else if (eventName === 'info' && typeof data.message === 'string') {
+          handlers.onStatus?.({ info: data.message });
+        }
+        eventName = 'message';
+      } else if (line.trim() === '') {
+        eventName = 'message';
       }
     }
   }
-
-  await applyFileBlocks(full);
-  return full;
 }
 
-async function applyFileBlocks(text: string) {
-  const re = /```file:([^\n]+)\n([\s\S]*?)```/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text))) {
-    const path = m[1].trim();
-    const content = m[2];
-    await vfs.write(toAbs(path), content);
+/** Stream SuperGrok OAuth login via the Pi agent server. */
+export async function loginSuperGrok(
+  onEvent?: (kind: string, payload: Record<string, unknown>) => void,
+): Promise<void> {
+  const res = await fetch(agentUrl('/api/agent/login'), { method: 'POST' });
+  if (!res.ok) throw new Error(`Login failed: HTTP ${res.status}`);
+
+  await consumeSse(res, {
+    onAuthUrl: (url, instructions) => {
+      onEvent?.('auth_url', { url, instructions });
+      window.open(url, '_blank', 'noopener,noreferrer');
+    },
+    onStatus: (info) => onEvent?.('status', info),
+    onError: (message) => {
+      throw new Error(message);
+    },
+    onDone: (payload) => onEvent?.('done', payload),
+  });
+}
+
+/** Live agent via Pi coding agent + SuperGrok (local backend). */
+export async function runPiAgent(
+  prompt: string,
+  history: AgentMessage[],
+  onChunk?: (text: string) => void,
+): Promise<string> {
+  const settings = loadAgentSettings();
+  const files = await vfs.dumpFiles();
+
+  const res = await fetch(agentUrl('/api/agent/prompt'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      prompt,
+      model: settings.model,
+      files,
+      history: history
+        .filter((m) => m.role === 'user' || m.role === 'assistant')
+        .map((m) => ({ role: m.role, content: m.content })),
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Pi agent HTTP ${res.status}: ${errText.slice(0, 300)}`);
   }
+
+  let finalText = '';
+  let lastError: string | null = null;
+  const toolLines: string[] = [];
+
+  await consumeSse(res, {
+    onDelta: (text) => {
+      finalText = text;
+      const prefix = toolLines.length
+        ? toolLines.slice(-6).join('\n') + '\n\n'
+        : '';
+      onChunk?.(prefix + text);
+    },
+    onTool: (info) => {
+      if (info.phase === 'start') {
+        toolLines.push(`▸ \`${info.name}\``);
+      } else if (info.phase === 'end') {
+        toolLines.push(info.isError ? `✗ \`${info.name}\` failed` : `✓ \`${info.name}\``);
+      }
+      const prefix = toolLines.slice(-8).join('\n') + (finalText ? '\n\n' + finalText : '');
+      onChunk?.(prefix);
+    },
+    onFiles: async (changed, deleted) => {
+      await applyVfsChanges(changed, deleted);
+    },
+    onError: (message) => {
+      lastError = message;
+    },
+    onDone: (payload) => {
+      if (typeof payload.text === 'string' && payload.text) {
+        finalText = payload.text;
+      }
+    },
+  });
+
+  if (lastError && !finalText) {
+    throw new Error(lastError);
+  }
+  if (lastError && finalText) {
+    return `${finalText}\n\n_(warning: ${lastError})_`;
+  }
+  return finalText || '_Pi finished with no text output._';
 }
 
 export async function runAgent(
   prompt: string,
   history: AgentMessage[],
   onChunk?: (text: string) => void,
+  mode: 'pi' | 'offline' = 'pi',
 ): Promise<string> {
-  const settings = loadAgentSettings();
-  const messages: AgentMessage[] = [
-    ...history,
-    { id: uid(), role: 'user', content: prompt, ts: Date.now() },
-  ];
-
-  if (settings.apiKey) {
-    return runGrokAgent(messages, settings, onChunk);
+  if (mode === 'offline') {
+    return runOfflineAgent(prompt, onChunk);
   }
-  return runOfflineAgent(prompt, onChunk);
-}
 
-function uid() {
-  return Math.random().toString(36).slice(2, 10);
+  try {
+    return await runPiAgent(prompt, history, onChunk);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    // Fall back to offline with a clear notice if the Pi backend is down.
+    if (/Failed to fetch|NetworkError|ECONNREFUSED|HTTP 5/i.test(msg)) {
+      const notice =
+        `_(Pi agent server unavailable — ${msg}. Falling back to offline mode.)_\n\n`;
+      let offline = '';
+      const result = await runOfflineAgent(prompt, (partial) => {
+        offline = partial;
+        onChunk?.(notice + partial);
+      });
+      return notice + (offline || result);
+    }
+    throw e;
+  }
 }

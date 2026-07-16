@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "skills": {
+    "pi-coding-agent": {
+      "source": "mizchi/skills",
+      "sourceType": "github",
+      "skillPath": "node/pi-coding-agent/SKILL.md",
+      "computedHash": "3c9ad510ad82497a895f64b4f3447745ef8b4fa0a939cb3218c4b9cc39aa9232"
+    }
+  }
+}
